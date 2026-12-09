@@ -78,6 +78,25 @@ The iOS app is a chat, but nothing in it talks to an agent directly: Duet has no
 | `POST /api/agents`, `DELETE /api/agents/:id` | Connect an agent (its connector link is shown once) or revoke it |
 | `POST /api/agents/:id/token` | A new connector link for a lost one; the old link stops working |
 
+### Accounts
+
+People sign in to the apps with an account; the board they get is the same kind as one made with an owner key. Firebase Authentication checks who someone is (Google, Apple, or email and password with the address confirmed first). Everything else stays in this server's database, and the server issues its own sessions, so Firebase is used once per sign-in and nowhere else.
+
+Desktop and phone apps sign in the way RFC 8252 describes for native apps:
+
+1. The app makes a PKCE verifier and a random state, and opens `/signin/?challenge=…&state=…` in the person's browser. Google doesn't allow sign-in inside an app's own window.
+2. The sign-in page ([`public/signin/`](public/signin/index.html)) signs in with Firebase and sends the ID token to `POST /auth/codes`. The server checks Google's signature, the project, expiry and that the email is verified ([`src/identity.ts`](src/identity.ts)). It makes the account and a board on first sign-in, and returns a one-time code bound to the challenge, which expires in 5 minutes.
+3. The page opens `agentboard://auth?code=…&state=…`. The app checks the state and sends the code with its verifier to `POST /auth/token`, which returns a session. A code works once, and only with the verifier behind its challenge, so a link caught by anything else is useless.
+4. The session is a Bearer token like the owner key, stored only as a hash. `POST /api/sign-out` ends it for that device only.
+
+| Route | Does |
+|---|---|
+| `GET /auth/config` | The sign-in page's public Firebase settings; 404 when accounts are off |
+| `POST /auth/codes`, `POST /auth/token` | Firebase token → one-time code → session |
+| `GET /api/me`, `POST /api/sign-out` | Who is signed in; end this device's session |
+
+`scripts/test-accounts.ts` runs this flow and its refusals in CI: unverified email, another project, expiry, a used code, the wrong verifier, and isolation between accounts.
+
 ### Decisions worth a look
 
 - **Every row belongs to a workspace** ([`src/db.ts`](src/db.ts)), so one deployment serves many boards and no query can cross between them. The test suite checks that a second workspace sees nothing from the first.
@@ -106,6 +125,17 @@ npm run demo
 
 It walks through 16 steps and checks each one: both agents connect, all twelve tools are exposed, `check_inbox` stays tiny on an empty board, an agent cannot claim another's task, a dependent task becomes ready when the first is done, results and memories carry across agents, a message from the app becomes a task, an agent's question and the user's answer make the round trip, a hand-off carries the earlier result, presence comes from the call log, a second workspace is isolated, and bad credentials are rejected.
 
+### Accounts on your machine
+
+Accounts are off unless a Firebase project is configured. To try them without one, use Firebase's Auth emulator, which needs the Firebase CLI and a `demo-` project id:
+
+```bash
+npx firebase-tools emulators:start --only auth --project demo-agentboard
+FIREBASE_PROJECT_ID=demo-agentboard FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 npm start
+```
+
+The emulator signs nothing, so the server accepts its tokens only when `FIREBASE_AUTH_EMULATOR_HOST` is set, which the Worker never reads. Confirmation emails appear at `http://127.0.0.1:9099/emulator/v1/projects/demo-agentboard/oobCodes`.
+
 ### Deploy to Cloudflare (free plan)
 
 ```bash
@@ -115,7 +145,9 @@ npm run deploy
 npx wrangler secret put ADMIN_KEY     # any long random string; needed to create boards
 ```
 
-The tables are created on the first request. Create a board with the admin key:
+For accounts, set the Firebase project's public web settings as `vars` in `wrangler.jsonc`: `FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, and `AUTH_PROVIDERS` (for example `google,apple,password`). They are public by design, as in any Firebase web app; the server needs no Firebase secret.
+
+The tables are created on the first request. Without accounts, create a board with the admin key:
 
 ```bash
 curl -X POST https://agentboard.<your-subdomain>.workers.dev/api/workspaces \
@@ -135,10 +167,9 @@ The agents run in the cloud, so the server needs a public HTTPS address (set `PU
 
 ## Limits
 
-This is a working prototype. It runs on Cloudflare's free plan, but it is not open to the public yet: creating a board needs the admin key.
+This is a working prototype. It runs on Cloudflare's free plan. With accounts switched on, anyone who signs in gets a board, so per-board limits should come before a public launch.
 
 - **Auth is a token in the URL or a Bearer header.** Connector directories expect OAuth 2.1.
-- **The owner signs in with a key**, not an account.
 - **`recall` is keyword matching**, not semantic search.
 - **Agents only see work when they check.** Nothing can push to them, so a reply takes as long as the agent's schedule (Claude's scheduled tasks run at most hourly) unless you ask the agent directly.
 - **Storage is SQLite**, locally and as D1 on Cloudflare. All SQL is in one file, so moving to Postgres means rewriting that file only.

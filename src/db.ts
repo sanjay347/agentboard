@@ -7,6 +7,9 @@ import type { Sql } from "./sql.ts";
 export type TaskStatus = "open" | "in_progress" | "blocked" | "done" | "cancelled";
 
 export interface Workspace { id: string; name: string }
+export interface User { id: string; email: string; name: string | null }
+/** A signed-in app on one device. Revoked on sign-out; the owner key is not affected. */
+export interface Session { id: string; user_id: string; workspace_id: string; device: string; created_at: string; last_used_at: string }
 export interface Agent { id: string; workspace_id: string; name: string }
 export interface Task {
   id: string;
@@ -93,6 +96,12 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS threads_ws ON threads (workspace_id, updated_at)`,
   `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL REFERENCES workspaces(id), thread_id TEXT NOT NULL REFERENCES threads(id), task_id TEXT, author TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread_id, id)`,
+  // Accounts. Firebase checks who someone is; these rows are what the board knows.
+  `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, firebase_uid TEXT NOT NULL UNIQUE, email TEXT NOT NULL, name TEXT, created_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), workspace_id TEXT NOT NULL REFERENCES workspaces(id), token_hash TEXT NOT NULL UNIQUE, device TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)`,
+  // One-time codes from the sign-in page to the app, bound to the app's PKCE challenge.
+  `CREATE TABLE IF NOT EXISTS sign_in_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), challenge TEXT NOT NULL, expires_at TEXT NOT NULL)`,
 ];
 // Columns added after the first release, for boards created before them.
 const MIGRATIONS = [
@@ -100,8 +109,18 @@ const MIGRATIONS = [
   "ALTER TABLE tasks ADD COLUMN opened_at TEXT",
   "ALTER TABLE tasks ADD COLUMN claimed_at TEXT",
   "ALTER TABLE workspaces ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+  // The account a board belongs to. Boards made with an owner key have none.
+  "ALTER TABLE workspaces ADD COLUMN user_id TEXT",
 ];
-const LATE_INDEXES = ["CREATE INDEX IF NOT EXISTS tasks_thread ON tasks (thread_id)"];
+const LATE_INDEXES = [
+  "CREATE INDEX IF NOT EXISTS tasks_thread ON tasks (thread_id)",
+  "CREATE INDEX IF NOT EXISTS workspaces_user ON workspaces (user_id)",
+];
+
+/** How long a sign-in code works: enough to switch from the browser to the app. */
+const SIGN_IN_CODE_MINUTES = 5;
+/** A session's last use is recorded at most this often, so polling doesn't write every few seconds. */
+const SESSION_TOUCH_MINUTES = 60;
 
 const TASK_COLS =
   "id, title, details, status, created_by, assigned_to, claimed_by, depends_on, result, note, thread_id, opened_at, claimed_at, created_at, updated_at";
@@ -156,6 +175,83 @@ export class Store {
 
   workspaceByOwnerKey(key: string): Promise<Workspace | undefined> {
     return this.sql.get<Workspace>("SELECT id, name FROM workspaces WHERE owner_key_hash = ?", hash(key));
+  }
+
+  // ---- accounts and sessions ----------------------------------------------
+
+  /** The account for a Firebase user, made on first sign-in along with its board. */
+  async userForIdentity(identity: { uid: string; email: string; name: string | null }): Promise<{ user: User; workspace: Workspace }> {
+    let user = await this.sql.get<User>("SELECT id, email, name FROM users WHERE firebase_uid = ?", identity.uid);
+    if (!user) {
+      user = { id: newId("usr"), email: identity.email, name: identity.name };
+      // A racing second sign-in may insert first; the SELECT below picks up whichever won.
+      await this.sql.run(
+        "INSERT INTO users (id, firebase_uid, email, name, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (firebase_uid) DO NOTHING",
+        user.id, identity.uid, identity.email, identity.name, now(),
+      );
+      user = (await this.sql.get<User>("SELECT id, email, name FROM users WHERE firebase_uid = ?", identity.uid))!;
+    } else if (user.email !== identity.email || (identity.name && user.name !== identity.name)) {
+      await this.sql.run("UPDATE users SET email = ?, name = COALESCE(?, name) WHERE id = ?", identity.email, identity.name, user.id);
+      user = { ...user, email: identity.email, name: identity.name ?? user.name };
+    }
+    let workspace = await this.sql.get<Workspace>("SELECT id, name FROM workspaces WHERE user_id = ? ORDER BY created_at LIMIT 1", user.id);
+    if (!workspace) {
+      const made = await this.createWorkspace("My board");
+      await this.sql.run("UPDATE workspaces SET user_id = ? WHERE id = ?", user.id, made.workspace.id);
+      workspace = made.workspace; // its owner key is never shown: the account is the way in
+    }
+    return { user, workspace };
+  }
+
+  /** A one-time code for the app, usable once, only with the verifier behind `challenge`. */
+  async createSignInCode(userId: string, challenge: string): Promise<string> {
+    const code = newSecret("code");
+    const expires = new Date(Date.now() + SIGN_IN_CODE_MINUTES * 60_000).toISOString();
+    await this.sql.run("DELETE FROM sign_in_codes WHERE expires_at < ?", now());
+    await this.sql.run("INSERT INTO sign_in_codes (code_hash, user_id, challenge, expires_at) VALUES (?, ?, ?, ?)", hash(code), userId, challenge, expires);
+    return code;
+  }
+
+  /** Spends a code: whatever the outcome, it can't be tried again. */
+  async takeSignInCode(code: string): Promise<{ user_id: string; challenge: string } | undefined> {
+    const row = await this.sql.get<{ user_id: string; challenge: string; expires_at: string }>(
+      "SELECT user_id, challenge, expires_at FROM sign_in_codes WHERE code_hash = ?", hash(code),
+    );
+    if (!row) return undefined;
+    await this.sql.run("DELETE FROM sign_in_codes WHERE code_hash = ?", hash(code));
+    return row.expires_at < now() ? undefined : { user_id: row.user_id, challenge: row.challenge };
+  }
+
+  /** Returns the session token once; only its hash is stored. */
+  async createSession(userId: string, device: string): Promise<{ token: string; user: User; workspace: Workspace }> {
+    const user = await this.sql.get<User>("SELECT id, email, name FROM users WHERE id = ?", userId);
+    const workspace = await this.sql.get<Workspace>("SELECT id, name FROM workspaces WHERE user_id = ? ORDER BY created_at LIMIT 1", userId);
+    if (!user || !workspace) throw new Error("account not found");
+    const token = newSecret("session");
+    const t = now();
+    await this.sql.run(
+      "INSERT INTO sessions (id, user_id, workspace_id, token_hash, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      newId("ses"), userId, workspace.id, hash(token), device, t, t,
+    );
+    return { token, user, workspace };
+  }
+
+  async workspaceBySession(token: string): Promise<{ workspace: Workspace; session: Session; user: User } | undefined> {
+    const row = await this.sql.get<Session & { ws_name: string; email: string; user_name: string | null }>(
+      `SELECT s.id, s.user_id, s.workspace_id, s.device, s.created_at, s.last_used_at, w.name AS ws_name, u.email, u.name AS user_name
+       FROM sessions s JOIN workspaces w ON w.id = s.workspace_id JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`,
+      hash(token),
+    );
+    if (!row) return undefined;
+    const stale = new Date(Date.now() - SESSION_TOUCH_MINUTES * 60_000).toISOString();
+    if (row.last_used_at < stale) await this.sql.run("UPDATE sessions SET last_used_at = ? WHERE id = ?", now(), row.id);
+    const { ws_name, email, user_name, ...session } = row;
+    return { workspace: { id: row.workspace_id, name: ws_name }, session, user: { id: row.user_id, email, name: user_name } };
+  }
+
+  async endSession(sessionId: string): Promise<boolean> {
+    return (await this.sql.run("DELETE FROM sessions WHERE id = ?", sessionId)).changes > 0;
   }
 
   /** Returns the agent token once; only its hash is stored. */

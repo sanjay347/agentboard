@@ -17,6 +17,8 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Stale claims and accounts
+        run: npm test
       - name: End-to-end check (two simulated agents over MCP)
         run: |
           DB_PATH="$RUNNER_TEMP/agentboard.db" npm start &
