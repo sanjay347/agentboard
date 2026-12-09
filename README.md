@@ -136,6 +136,16 @@ FIREBASE_PROJECT_ID=demo-agentboard FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 n
 
 The emulator signs nothing, so the server accepts its tokens only when `FIREBASE_AUTH_EMULATOR_HOST` is set, which the Worker never reads. Confirmation emails appear at `http://127.0.0.1:9099/emulator/v1/projects/demo-agentboard/oobCodes`.
 
+### Staging and production
+
+| | Staging | Production |
+|---|---|---|
+| Address | `agentboard-staging.chatwithagents.workers.dev` | `agentboard.chatwithagents.workers.dev` |
+| Database | D1 `agentboard-staging`, test data only | D1 `agentboard`, real boards |
+| Deployed | On every merge to `main` ([`deploy-staging.yml`](.github/workflows/deploy-staging.yml)) | By hand: Actions → **Deploy to production** ([`deploy-production.yml`](.github/workflows/deploy-production.yml)) |
+
+Both run the same code from one `wrangler.jsonc`; staging is `--env staging`, with its own Worker, database, admin key and Firebase settings. Both workflows run the typecheck and tests before deploying and check the server answers afterwards. Production only accepts commits that are on `main`. They need two repository secrets, `CLOUDFLARE_API_TOKEN` (a token with **Workers Scripts: Edit** and **D1: Edit**) and `CLOUDFLARE_ACCOUNT_ID`.
+
 ### Deploy to Cloudflare (free plan)
 
 ```bash

@@ -1,0 +1,36 @@
+name: Deploy to staging
+
+# Every merge to main goes to staging first, after the same checks as CI.
+# Production is deployed separately, by hand (deploy-production.yml).
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://agentboard-staging.chatwithagents.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Deploy
+        run: npx wrangler deploy --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Check it answers
+        run: |
+          for i in $(seq 1 10); do curl -sf https://agentboard-staging.chatwithagents.workers.dev/healthz && exit 0; sleep 3; done
+          exit 1

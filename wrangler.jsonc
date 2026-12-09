@@ -17,6 +17,14 @@
     // database_id is filled in by `wrangler d1 create agentboard` on first deploy.
     { "binding": "DB", "database_name": "agentboard", "database_id": "47eec0a5-70e2-48b3-a08e-1343894367df" }
   ],
+  // Accounts. Firebase web settings are public by design (they ship in every
+  // Firebase web page); the server needs no Firebase secret.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "agentboard-855df",
+    "FIREBASE_API_KEY": "AIzaSyDpbTfKdHCh1ED99EMaUTTytSDHTySkuAI",
+    "FIREBASE_AUTH_DOMAIN": "agentboard-855df.firebaseapp.com",
+    "AUTH_PROVIDERS": "google,password"
+  },
 
   "env": {
     // Staging: the same code with its own Worker, database and (later) Firebase
@@ -28,7 +36,16 @@
       "d1_databases": [
         { "binding": "DB", "database_name": "agentboard-staging", "database_id": "de219b5f-afd3-44f3-9e2c-46c36cf697eb" }
       ],
-      "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+      "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+      // For now staging shares production's Firebase project, so its test
+      // accounts live there too. A separate agentboard-staging project replaces
+      // these three values once it exists.
+      "vars": {
+        "FIREBASE_PROJECT_ID": "agentboard-855df",
+        "FIREBASE_API_KEY": "AIzaSyDpbTfKdHCh1ED99EMaUTTytSDHTySkuAI",
+        "FIREBASE_AUTH_DOMAIN": "agentboard-855df.firebaseapp.com",
+        "AUTH_PROVIDERS": "google,password"
+      }
     }
   }
 }
