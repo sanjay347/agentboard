@@ -167,6 +167,16 @@ export class Store {
     return { agent, token };
   }
 
+  /** Replaces an agent's token, so its old connector link stops working. Returns the new token once. */
+  async rotateAgentToken(workspaceId: string, agentId: string): Promise<{ agent: Agent; token: string } | undefined> {
+    const agent = await this.sql.get<Agent>("SELECT id, workspace_id, name FROM agents WHERE workspace_id = ? AND id = ?", workspaceId, agentId);
+    if (!agent) return undefined;
+    const token = newSecret("agent");
+    await this.sql.run("UPDATE agents SET token_hash = ? WHERE workspace_id = ? AND id = ?", hash(token), workspaceId, agentId);
+    await this.log(workspaceId, "owner", "agent_link_renewed", agent.id, `New connector link for "${agent.name}"; the old one no longer works`);
+    return { agent, token };
+  }
+
   agentByToken(token: string): Promise<Agent | undefined> {
     return this.sql.get<Agent>("SELECT id, workspace_id, name FROM agents WHERE token_hash = ?", hash(token));
   }
