@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in · Agentboard</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #fff; --text: #1d1d1b; --muted: #6f6f6b; --border: #e6e6e3;
+    --accent: #1d1d1b; --accent-text: #fff; --danger: #c2410c; --ok: #16a34a;
+    color-scheme: light dark;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 15px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #1f1f1e; --text: #ececea; --muted: #9a9a96; --border: #2e2e2c;
+      --accent: #ececea; --accent-text: #161615; --danger: #fb923c; --ok: #22c55e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  main { width: min(400px, calc(100vw - 32px)); padding: 32px 28px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+  .mark { display: flex; gap: 4px; margin-bottom: 20px; }
+  .mark span { width: 10px; height: 10px; border-radius: 50%; }
+  h1 { margin: 0 0 6px; font-size: 21px; }
+  p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
+  button, input { font: inherit; color: inherit; }
+  .provider, .primary { width: 100%; padding: 11px 14px; border-radius: 9px; font-weight: 500; cursor: pointer; }
+  .provider { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 8px; background: var(--card); border: 1px solid var(--border); }
+  .provider:hover { background: rgba(127,127,127,.08); }
+  .primary { border: 0; background: var(--accent); color: var(--accent-text); margin-top: 6px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .or { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: var(--muted); font-size: 13px; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  label { display: block; margin-bottom: 10px; font-size: 13px; font-weight: 500; }
+  input { display: block; width: 100%; margin-top: 5px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: transparent; outline: none; }
+  input:focus { border-color: var(--muted); }
+  .links { display: flex; justify-content: space-between; margin-top: 14px; font-size: 13px; }
+  .link { padding: 0; border: 0; background: none; color: var(--muted); text-decoration: underline; cursor: pointer; }
+  .error { color: var(--danger); font-size: 13px; margin: 10px 0 0; min-height: 1em; }
+  .note { color: var(--ok); }
+  .done { text-align: center; }
+  .done .tick { display: inline-grid; place-items: center; width: 44px; height: 44px; margin-bottom: 14px; border-radius: 50%; background: var(--ok); color: #fff; font-size: 22px; }
+  .legal { margin: 18px 0 0; font-size: 12px; text-align: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true"><span style="background:#D97757"></span><span style="background:#10A37F"></span><span style="background:#0866FF"></span><span style="background:#71717A"></span></div>
+
+  <!-- Choose how to sign in -->
+  <section id="start">
+    <h1 id="title">Sign in to Agentboard</h1>
+    <p id="subtitle">One account for the app on every device. Your board is ready the first time you sign in.</p>
+    <button class="provider" id="google" hidden><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Continue with Google</button>
+    <button class="provider" id="apple" hidden><svg width="16" height="18" viewBox="0 0 17 20" aria-hidden="true"><path fill="currentColor" d="M14.1 10.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9C3.6 4.8 2 5.8 1.1 7.4c-1.8 3.2-.5 7.9 1.3 10.5.9 1.3 1.9 2.7 3.2 2.6 1.3-.1 1.8-.8 3.4-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.6 1-1.5 1.4-2.9 1.4-3-.1 0-2.8-1.1-2.8-4.3zM11.6 3c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>Continue with Apple</button>
+    <div class="or" id="or" hidden>or</div>
+    <form id="emailForm" hidden novalidate>
+      <label id="nameRow" hidden>Your name<input id="name" autocomplete="name" maxlength="80"></label>
+      <label>Email<input id="email" type="email" autocomplete="email" required></label>
+      <label id="passwordRow">Password<input id="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <button class="primary" id="submit">Sign in</button>
+      <div class="links">
+        <button type="button" class="link" id="toggle">Create an account</button>
+        <button type="button" class="link" id="forgot">Forgot password?</button>
+      </div>
+    </form>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+
+  <!-- A new email account must prove the address is theirs -->
+  <section id="verify" hidden>
+    <h1>Check your email</h1>
+    <p>We sent a link to <strong id="verifyEmail"></strong>. Open it to confirm the address, then come back here.</p>
+    <button class="primary" id="verified">I've confirmed it</button>
+    <div class="links"><button type="button" class="link" id="resend">Send the email again</button><button type="button" class="link" id="restart">Use another account</button></div>
+    <p class="error" id="verifyError" role="alert"></p>
+  </section>
+
+  <!-- Handed back to the app -->
+  <section id="done" class="done" hidden>
+    <div class="tick" aria-hidden="true">✓</div>
+    <h1>You're signed in</h1>
+    <p>Agentboard should open by itself. If it doesn't, use the button below. You can close this tab afterwards.</p>
+    <a class="primary" id="openApp" style="display:block;text-decoration:none" href="#">Open Agentboard</a>
+  </section>
+
+  <!-- Opened without the app -->
+  <section id="noApp" hidden>
+    <h1>Open the app to sign in</h1>
+    <p>Signing in starts in the Agentboard app, so it can finish there. Open Agentboard and choose <strong>Sign in</strong>.</p>
+  </section>
+</main>
+
+<script type="module">
+  const FB = "https://www.gstatic.com/firebasejs/13.4.0";
+  const { initializeApp } = await import(`${FB}/firebase-app.js`);
+  const {
+    getAuth, connectAuthEmulator, GoogleAuthProvider, OAuthProvider, signInWithPopup,
+    signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification,
+    sendPasswordResetEmail, updateProfile, signOut, browserSessionPersistence, setPersistence,
+  } = await import(`${FB}/firebase-auth.js`);
+
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => { for (const s of ["start", "verify", "done", "noApp"]) $(s).hidden = s !== id; };
+  // Kept for this tab only, so a reload still works after the address bar is cleaned.
+  const params = new URLSearchParams(location.search);
+  if (params.has("challenge")) sessionStorage.setItem("signin", JSON.stringify({ challenge: params.get("challenge"), state: params.get("state") }));
+  const { challenge = "", state = "" } = JSON.parse(sessionStorage.getItem("signin") ?? "{}");
+  // The app opens this page with its PKCE challenge and a state to match.
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) {
+    show("noApp");
+    throw new Error("opened without the app");
+  }
+  // Clean the address bar: the challenge is not secret, but it isn't for sharing either.
+  history.replaceState(null, "", location.pathname);
+
+  const config = await fetch("/auth/config").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!config) {
+    $("error").textContent = "Accounts aren't available on this server yet.";
+    throw new Error("no config");
+  }
+  const auth = getAuth(initializeApp({ apiKey: config.apiKey, authDomain: config.authDomain, projectId: config.projectId }));
+  if (config.emulatorUrl) connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
+  // Nothing stays in this browser after the tab closes: the app holds the session.
+  await setPersistence(auth, browserSessionPersistence);
+
+  const providers = (config.providers ?? ["google", "password"]);
+  $("google").hidden = !providers.includes("google");
+  $("apple").hidden = !providers.includes("apple");
+  $("emailForm").hidden = !providers.includes("password");
+  $("or").hidden = $("emailForm").hidden || ($("google").hidden && $("apple").hidden);
+
+  const MESSAGES = {
+    "auth/invalid-credential": "That email and password don't match.",
+    "auth/wrong-password": "That email and password don't match.",
+    "auth/user-not-found": "That email and password don't match.",
+    "auth/email-already-in-use": "There's already an account with this email. Sign in instead.",
+    "auth/weak-password": "Use at least 8 characters.",
+    "auth/invalid-email": "Enter a valid email address.",
+    "auth/too-many-requests": "Too many tries. Wait a minute and try again.",
+    "auth/network-request-failed": "No connection. Check your internet and try again.",
+    "auth/operation-not-allowed": "This way of signing in isn't switched on yet.",
+    "auth/popup-blocked": "Your browser blocked the sign-in window. Allow pop-ups for this page and try again.",
+    "auth/account-exists-with-different-credential": "You already have an account with this email. Sign in the way you did before.",
+  };
+  const QUIET = new Set(["auth/popup-closed-by-user", "auth/cancelled-popup-request"]);
+  const fail = (where, e) => {
+    if (QUIET.has(e?.code)) return;
+    where.textContent = MESSAGES[e?.code] ?? e?.message ?? "Something went wrong. Try again.";
+  };
+  const busy = (on) => document.querySelectorAll("button").forEach((b) => (b.disabled = on));
+
+  /** Trades the Firebase sign-in for a one-time code and hands it to the app. */
+  async function finish(user) {
+    const idToken = await user.getIdToken(true);
+    const r = await fetch("/auth/codes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id_token: idToken, challenge }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error ?? "The board didn't accept this sign-in.");
+    await signOut(auth);
+    sessionStorage.removeItem("signin");
+    const link = `agentboard://auth?code=${encodeURIComponent(body.code)}&state=${encodeURIComponent(state)}`;
+    $("openApp").href = link;
+    show("done");
+    location.href = link;
+  }
+
+  /** Email accounts must confirm the address first; Google and Apple already have. */
+  async function proceed(user) {
+    if (user.emailVerified) return finish(user);
+    $("verifyEmail").textContent = user.email;
+    show("verify");
+  }
+
+  const popup = (provider) => async () => {
+    $("error").textContent = "";
+    busy(true);
+    try { await proceed((await signInWithPopup(auth, provider)).user); }
+    catch (e) { fail($("error"), e); }
+    finally { busy(false); }
+  };
+  $("google").onclick = popup(new GoogleAuthProvider());
+  const apple = new OAuthProvider("apple.com");
+  apple.addScope("email"); apple.addScope("name");
+  $("apple").onclick = popup(apple);
+
+  let creating = false;
+  const setMode = (create) => {
+    creating = create;
+    $("title").textContent = create ? "Create your account" : "Sign in to Agentboard";
+    $("nameRow").hidden = !create;
+    $("submit").textContent = create ? "Create account" : "Sign in";
+    $("toggle").textContent = create ? "I have an account" : "Create an account";
+    $("forgot").hidden = create;
+    $("password").autocomplete = create ? "new-password" : "current-password";
+    $("error").textContent = "";
+  };
+  $("toggle").onclick = () => setMode(!creating);
+
+  $("emailForm").onsubmit = async (event) => {
+    event.preventDefault();
+    const email = $("email").value.trim();
+    const password = $("password").value;
+    $("error").textContent = "";
+    if (!email) return ($("error").textContent = "Enter your email.");
+    if (password.length < 8) return ($("error").textContent = "Use at least 8 characters.");
+    busy(true);
+    try {
+      if (creating) {
+        const { user } = await createUserWithEmailAndPassword(auth, email, password);
+        const name = $("name").value.trim();
+        if (name) await updateProfile(user, { displayName: name });
+        await sendEmailVerification(user);
+        await proceed(user);
+      } else {
+        await proceed((await signInWithEmailAndPassword(auth, email, password)).user);
+      }
+    } catch (e) { fail($("error"), e); }
+    finally { busy(false); }
+  };
+
+  $("forgot").onclick = async () => {
+    const email = $("email").value.trim();
+    if (!email) return ($("error").textContent = "Enter your email first, then choose Forgot password.");
+    busy(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      // Same words whether or not the account exists, so this can't be used to probe addresses.
+      $("error").replaceChildren(Object.assign(document.createElement("span"), { className: "note", textContent: "If there's an account for that email, a reset link is on its way." }));
+    } catch (e) { fail($("error"), e); }
+    finally { busy(false); }
+  };
+
+  $("verified").onclick = async () => {
+    $("verifyError").textContent = "";
+    busy(true);
+    try {
+      await auth.currentUser.reload();
+      if (auth.currentUser.emailVerified) await finish(auth.currentUser);
+      else $("verifyError").textContent = "Not confirmed yet. Open the link in the email, then try again.";
+    } catch (e) { fail($("verifyError"), e); }
+    finally { busy(false); }
+  };
+  $("resend").onclick = async () => {
+    busy(true);
+    try {
+      await sendEmailVerification(auth.currentUser);
+      $("verifyError").replaceChildren(Object.assign(document.createElement("span"), { className: "note", textContent: "Sent again." }));
+    }
+    catch (e) { fail($("verifyError"), e); }
+    finally { busy(false); }
+  };
+  $("restart").onclick = async () => { await signOut(auth); setMode(false); show("start"); };
+</script>
+</body>
+</html>

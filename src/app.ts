@@ -5,7 +5,8 @@
 import { Hono } from "hono";
 import type { Context, Next } from "hono";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { Store, Workspace } from "./db.ts";
+import type { Session, Store, User, Workspace } from "./db.ts";
+import { challengeFor, verifyIdToken, type FirebaseConfig } from "./identity.ts";
 import { buildMcpServer } from "./mcp.ts";
 
 export interface Runtime {
@@ -15,13 +16,15 @@ export interface Runtime {
   publicUrl(c: Context): string | undefined;
   /** Who may create a board: a request from this machine, the admin key, or anyone if public sign-up is on. */
   mayCreateBoard(c: Context): boolean;
+  /** Sign-in with accounts, when this deployment has a Firebase project. */
+  firebase?(c: Context): FirebaseConfig | undefined;
   /** Optional request log, one line per request, with agent tokens masked. */
   log?: (line: string) => void;
   /** Log only failed requests (status 400 and up). Production logs are metered, and successes are the noise. */
   logOnlyFailures?: boolean;
 }
 
-type Vars = { workspace: Workspace; store: Store };
+type Vars = { workspace: Workspace; store: Store; session?: Session; user?: User };
 
 export function createApp(rt: Runtime) {
   const app = new Hono<{ Variables: Vars }>();
@@ -91,13 +94,65 @@ export function createApp(rt: Runtime) {
     return c.json({ workspace, owner_key: ownerKey }, 201);
   });
 
+  // ---- Accounts ----------------------------------------------------------
+  // The sign-in page (public/signin/) signs in with Firebase, then trades the
+  // Firebase token for a one-time code bound to the app's PKCE challenge. The
+  // app trades that code, with its verifier, for a session of its own. So the
+  // code in the agentboard:// link is useless to anything but the app that
+  // started the sign-in, and no Firebase token ever reaches the app.
+
+  /** The sign-in page's Firebase settings. All public; 404 when accounts are off. */
+  app.get("/auth/config", (c) => {
+    const fb = rt.firebase?.(c);
+    if (!fb) return c.json({ error: "Accounts are not set up on this server" }, 404);
+    return c.json({ apiKey: fb.apiKey, authDomain: fb.authDomain, projectId: fb.projectId, providers: fb.providers, emulatorUrl: fb.emulatorUrl ?? null });
+  });
+
+  const PKCE = /^[A-Za-z0-9_-]{43,128}$/;
+
+  app.post("/auth/codes", limit(20), async (c) => {
+    const fb = rt.firebase?.(c);
+    if (!fb) return c.json({ error: "Accounts are not set up on this server" }, 404);
+    const body = await c.req.json().catch(() => ({}));
+    const challenge = String(body?.challenge ?? "");
+    if (!PKCE.test(challenge)) return c.json({ error: "Start signing in from the app" }, 400);
+    const identity = await verifyIdToken(String(body?.id_token ?? ""), fb);
+    if (!identity) return c.json({ error: "Sign-in didn't go through, or the email isn't verified yet" }, 401);
+    const store = await rt.store(c);
+    const { user } = await store.userForIdentity(identity);
+    return c.json({ code: await store.createSignInCode(user.id, challenge) }, 201);
+  });
+
+  app.post("/auth/token", limit(20), async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const verifier = String(body?.verifier ?? "");
+    const device = String(body?.device ?? "").trim().slice(0, 80) || "Agentboard app";
+    const store = await rt.store(c);
+    const code = await store.takeSignInCode(String(body?.code ?? ""));
+    // One answer for every failure, so a guesser learns nothing.
+    if (!code || !PKCE.test(verifier) || (await challengeFor(verifier)) !== code.challenge) {
+      return c.json({ error: "This sign-in link has expired or was already used. Sign in again." }, 400);
+    }
+    const { token, user, workspace } = await store.createSession(code.user_id, device);
+    return c.json({ session_token: token, user: { email: user.email, name: user.name }, workspace }, 201);
+  });
+
   const api = new Hono<{ Variables: Vars }>();
   api.use("*", limit(300), async (c, next) => {
     const store = await rt.store(c);
     const key = bearer(c);
-    const workspace = key ? await store.workspaceByOwnerKey(key) : undefined;
-    if (!workspace) return c.json({ error: "Invalid owner key" }, 401);
-    c.set("workspace", workspace);
+    // Signed-in apps send a session; people running their own board, its owner key.
+    if (key?.startsWith("session_")) {
+      const found = await store.workspaceBySession(key);
+      if (!found) return c.json({ error: "You've been signed out. Sign in again." }, 401);
+      c.set("workspace", found.workspace);
+      c.set("session", found.session);
+      c.set("user", found.user);
+    } else {
+      const workspace = key ? await store.workspaceByOwnerKey(key) : undefined;
+      if (!workspace) return c.json({ error: "Invalid owner key" }, 401);
+      c.set("workspace", workspace);
+    }
     c.set("store", store);
     await next();
   });
@@ -111,6 +166,19 @@ export function createApp(rt: Runtime) {
     const message = (e as Error).message;
     return c.json({ error: message }, /not found/.test(message) ? 404 : 400);
   };
+
+  /** Who is signed in: the account for a session, or just the board for an owner key. */
+  api.get("/me", (c) => {
+    const user = c.get("user");
+    return c.json({ workspace: c.get("workspace"), user: user ? { email: user.email, name: user.name } : null });
+  });
+
+  /** Ends this device's session. Other devices, agents and the board are untouched. */
+  api.post("/sign-out", async (c) => {
+    const session = c.get("session");
+    if (session) await st(c).endSession(session.id);
+    return c.body(null, 204);
+  });
 
   /** One row read: the app polls this and downloads the board only when it changes. */
   api.get("/version", async (c) => c.json({ version: await st(c).version(ws(c)) }));
