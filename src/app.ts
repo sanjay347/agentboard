@@ -128,6 +128,11 @@ export function createApp(rt: Runtime) {
     return c.json({ workspace: c.get("workspace"), agents, tasks, memories, events, version });
   });
 
+  const connectorLinks = (c: Context, agent: { id: string; name: string }, token: string) => {
+    const base = baseUrl(c);
+    return { agent, token, mcp_url: `${base}/mcp`, mcp_url_with_token: `${base}/mcp/${token}` };
+  };
+
   api.post("/agents", async (c) => {
     const n = text((await json(c)).name, 31).toLowerCase();
     // "owner" is the user and "board" is the board's own notices; an agent can't pose as either.
@@ -136,11 +141,17 @@ export function createApp(rt: Runtime) {
     }
     try {
       const { agent, token } = await st(c).createAgent(ws(c), n);
-      const base = baseUrl(c);
-      return c.json({ agent: { id: agent.id, name: n }, token, mcp_url: `${base}/mcp`, mcp_url_with_token: `${base}/mcp/${token}` }, 201);
+      return c.json(connectorLinks(c, { id: agent.id, name: n }, token), 201);
     } catch {
       return c.json({ error: `an agent named "${n}" already exists` }, 409);
     }
+  });
+
+  // For a lost link: the agent keeps its name and history, and the old link stops working.
+  api.post("/agents/:id/token", async (c) => {
+    const rotated = await st(c).rotateAgentToken(ws(c), c.req.param("id"));
+    if (!rotated) return c.json({ error: "agent not found" }, 404);
+    return c.json(connectorLinks(c, { id: rotated.agent.id, name: rotated.agent.name }, rotated.token));
   });
 
   api.delete("/agents/:id", async (c) => c.body(null, (await st(c).revokeAgent(ws(c), c.req.param("id"))) ? 204 : 404));

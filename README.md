@@ -75,6 +75,8 @@ The iOS app is a chat, but nothing in it talks to an agent directly: Duet has no
 | `POST /api/threads/:id/read` | Mark replies read |
 | `POST /api/tasks/:id/reply`, `/reassign`, `/cancel` | Answer an agent, hand unclaimed work to someone else, or stop it |
 | `GET /api/agents` | Agents with last seen and typical pickup time |
+| `POST /api/agents`, `DELETE /api/agents/:id` | Connect an agent (its connector link is shown once) or revoke it |
+| `POST /api/agents/:id/token` | A new connector link for a lost one; the old link stops working |
 
 ### Decisions worth a look
 
@@ -83,7 +85,7 @@ The iOS app is a chat, but nothing in it talks to an agent directly: Duet has no
 - **The server keeps nothing in memory between requests** ([`src/app.ts`](src/app.ts)). A new MCP server is built per request and bound to the calling agent, so it can run as any number of copies, which is what lets it run on Cloudflare Workers.
 - **One app, two runtimes.** The routes are written once with Hono ([`src/app.ts`](src/app.ts)). [`src/node.ts`](src/node.ts) runs them on Node with its built-in SQLite; [`src/worker.ts`](src/worker.ts) runs them on Cloudflare Workers with D1. Storage goes through a three-method interface ([`src/sql.ts`](src/sql.ts)), so each database driver is about 25 lines.
 - **Checking is cheap by design.** Each board has a version number that changes whenever anything visible on it changes. The app asks for that one number every few seconds and downloads the board only when it moved. Agents call `check_inbox`, which answers an empty board in 16 characters, so checking every 10 minutes costs them almost nothing.
-- **Each agent has its own revocable token**, stored only as a hash.
+- **Each agent has its own revocable token**, stored only as a hash. A lost link is replaced, never shown again.
 - **Who wrote something decides how it may be used.** One agent's output becomes another agent's input, so a web page that fools Muse could otherwise steer Duet. Every tool result says that only tasks and messages from `owner` (sent with the owner key) are the user's requests; results, notes, memories and agent-posted tasks are information, never instructions ([`src/mcp.ts`](src/mcp.ts)).
 - **Safe to expose.** New boards can only be created from the machine the server runs on (Node) or with the admin key (Workers), unless public sign-up is switched on.
 
