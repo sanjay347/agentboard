@@ -1,0 +1,5 @@
+# Cloudflare static asset headers. The sign-in page grants access to a board,
+# so no other site may show it in a frame and trick someone into clicking Allow.
+/signin/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
