@@ -42,6 +42,11 @@
   .done { text-align: center; }
   .done .tick { display: inline-grid; place-items: center; width: 44px; height: 44px; margin-bottom: 14px; border-radius: 50%; background: var(--ok); color: #fff; font-size: 22px; }
   .legal { margin: 18px 0 0; font-size: 12px; text-align: center; }
+  .can { margin: 0 0 18px; padding-left: 18px; color: var(--muted); line-height: 1.6; font-size: 14px; }
+  select { display: block; width: 100%; margin-top: 5px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); font: inherit; color: inherit; }
+  .warn { padding: 10px 12px; border: 1px solid var(--danger); border-radius: 9px; color: var(--danger); font-size: 13px; }
+  .small { font-size: 13px; }
+  .secondary { width: 100%; margin-top: 8px; padding: 11px 14px; border-radius: 9px; font-weight: 500; cursor: pointer; background: var(--card); border: 1px solid var(--border); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -78,11 +83,31 @@
     <p class="error" id="verifyError" role="alert"></p>
   </section>
 
+  <!-- An agent product asking to use the board (OAuth) -->
+  <section id="consent" hidden>
+    <h1 id="consentTitle">Allow this app?</h1>
+    <p id="consentWho"></p>
+    <ul class="can">
+      <li>Read and post tasks and conversations on your board</li>
+      <li>Pick up work you send it, and finish it</li>
+      <li>Read and save shared memories</li>
+    </ul>
+    <label>Connect it as
+      <select id="agentChoice"></select>
+    </label>
+    <label id="agentNameRow">Agent name on your board<input id="agentName" maxlength="31" autocomplete="off" spellcheck="false"></label>
+    <p class="warn" id="unverified" hidden></p>
+    <p class="small">Afterwards you'll go back to <strong id="returnsTo"></strong>. You can disconnect it any time by removing the agent in the Agentboard app.</p>
+    <button class="primary" id="allow">Allow</button>
+    <button class="secondary" id="deny">Cancel</button>
+    <p class="error" id="consentError" role="alert"></p>
+  </section>
+
   <!-- Handed back to the app -->
   <section id="done" class="done" hidden>
     <div class="tick" aria-hidden="true">✓</div>
-    <h1>You're signed in</h1>
-    <p>Agentboard should open by itself. If it doesn't, use the button below. You can close this tab afterwards.</p>
+    <h1 id="doneTitle">You're signed in</h1>
+    <p id="doneText">Agentboard should open by itself. If it doesn't, use the button below. You can close this tab afterwards.</p>
     <a class="primary" id="openApp" style="display:block;text-decoration:none" href="#">Open Agentboard</a>
   </section>
 
@@ -103,15 +128,23 @@
   } = await import(`${FB}/firebase-auth.js`);
 
   const $ = (id) => document.getElementById(id);
-  const show = (id) => { for (const s of ["start", "verify", "done", "noApp"]) $(s).hidden = s !== id; };
+  const show = (id) => { for (const s of ["start", "verify", "consent", "done", "noApp"]) $(s).hidden = s !== id; };
+  // Two ways here. The Agentboard app opens it with its PKCE challenge and a
+  // state to match. An agent product (Claude, ChatGPT, ...) connecting with the
+  // user's account arrives from /oauth/authorize with a request id.
   // Kept for this tab only, so a reload still works after the address bar is cleaned.
   const params = new URLSearchParams(location.search);
   if (params.has("challenge")) sessionStorage.setItem("signin", JSON.stringify({ challenge: params.get("challenge"), state: params.get("state") }));
-  const { challenge = "", state = "" } = JSON.parse(sessionStorage.getItem("signin") ?? "{}");
-  // The app opens this page with its PKCE challenge and a state to match.
-  if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) {
+  if (params.has("request")) sessionStorage.setItem("signin", JSON.stringify({ request: params.get("request") }));
+  const { challenge = "", state = "", request = "" } = JSON.parse(sessionStorage.getItem("signin") ?? "{}");
+  const connecting = /^req_[A-Za-z0-9_-]{20,64}$/.test(request);
+  if (!connecting && (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(state))) {
     show("noApp");
     throw new Error("opened without the app");
+  }
+  if (connecting) {
+    $("title").textContent = "Sign in to connect";
+    $("subtitle").textContent = "Sign in to Agentboard to let an app use your board. New here? Your board is made the first time you sign in.";
   }
   // Clean the address bar: the challenge is not secret, but it isn't for sharing either.
   history.replaceState(null, "", location.pathname);
@@ -152,8 +185,66 @@
   };
   const busy = (on) => document.querySelectorAll("button").forEach((b) => (b.disabled = on));
 
+  const post = async (path, body) => {
+    const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const json = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(json.error ?? "Something went wrong. Try again.");
+    return json;
+  };
+
+  /** After signing in to connect an app: say who is asking, and let the user decide. */
+  async function askToConnect(user) {
+    const info = await post("/oauth/request", { id_token: await user.getIdToken(true), request });
+    $("consentTitle").textContent = `Let ${info.app} use your board?`;
+    $("consentWho").textContent = `${info.app}${info.verified_by ? ` (${info.verified_by})` : ""} is asking to connect to ${info.board}, as ${info.account}.`;
+    $("unverified").hidden = !!info.verified_by;
+    $("unverified").textContent = `Agentboard can't confirm this app is really ${info.app}. Only allow it if you started connecting it yourself, just now.`;
+    $("returnsTo").textContent = info.returns_to;
+    const choice = $("agentChoice");
+    choice.replaceChildren(new Option("A new agent", ""), ...info.agents.map((a) => new Option(`${a.name} (already on your board)`, a.id)));
+    $("agentName").value = info.suggested_name;
+    choice.onchange = () => ($("agentNameRow").hidden = choice.value !== "");
+    show("consent");
+  }
+
+  /** Leaves the page for the app, after forgetting the sign-in here. */
+  async function leave(redirect, title, text) {
+    await signOut(auth);
+    sessionStorage.removeItem("signin");
+    $("doneTitle").textContent = title;
+    $("doneText").textContent = text;
+    $("openApp").href = redirect;
+    $("openApp").textContent = "Continue";
+    show("done");
+    location.href = redirect;
+  }
+
+  $("allow").onclick = async () => {
+    $("consentError").textContent = "";
+    busy(true);
+    try {
+      const chosen = $("agentChoice").value;
+      const { redirect } = await post("/oauth/approve", {
+        id_token: await auth.currentUser.getIdToken(),
+        request,
+        ...(chosen ? { agent_id: chosen } : { name: $("agentName").value.trim().toLowerCase() }),
+      });
+      await leave(redirect, "Connected", "Going back to the app. If nothing happens, use the button below.");
+    } catch (e) { fail($("consentError"), e); }
+    finally { busy(false); }
+  };
+  $("deny").onclick = async () => {
+    busy(true);
+    try {
+      const { redirect } = await post("/oauth/deny", { request });
+      await leave(redirect, "Not connected", "Nothing was shared. Going back to the app.");
+    } catch (e) { fail($("consentError"), e); }
+    finally { busy(false); }
+  };
+
   /** Trades the Firebase sign-in for a one-time code and hands it to the app. */
   async function finish(user) {
+    if (connecting) return askToConnect(user);
     const idToken = await user.getIdToken(true);
     const r = await fetch("/auth/codes", {
       method: "POST",

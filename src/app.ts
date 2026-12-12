@@ -3,11 +3,13 @@
 // development, CI) and on Cloudflare Workers (production). It keeps nothing in
 // memory between requests except a best-effort rate limiter.
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import type { Context, Next } from "hono";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Session, Store, User, Workspace } from "./db.ts";
 import { challengeFor, verifyIdToken, type FirebaseConfig } from "./identity.ts";
 import { buildMcpServer } from "./mcp.ts";
+import { oauthRoutes, resourceMetadataUrl } from "./oauth.ts";
 
 export interface Runtime {
   /** The store for this request. Workers bind the database per request, so this is a function. */
@@ -66,21 +68,35 @@ export function createApp(rt: Runtime) {
   app.get("/healthz", (c) => c.json({ ok: true }));
 
   // ---- MCP endpoint for agents ------------------------------------------
-  // The agent token comes as a Bearer header, or in the path for agent products
-  // whose connector form only accepts a URL.
+  // Three ways in: an OAuth access token from an app connected with the user's
+  // account (src/oauth.ts), or the agent's own token, as a Bearer header or in
+  // the path for agent products whose connector form only accepts a URL.
   const handleMcp = async (c: Context) => {
     const store = await rt.store(c);
     const token = c.req.param("token") ?? bearer(c);
-    const agent = token ? await store.agentByToken(token) : undefined;
-    if (!agent) return c.json({ jsonrpc: "2.0", error: { code: -32001, message: "Unknown or missing agent token" }, id: null }, 401);
+    const agent = !token ? undefined : token.startsWith("oat_") ? await store.agentByAccessToken(token) : await store.agentByToken(token);
+    if (!agent) {
+      // Tells an OAuth-capable app where to start (RFC 9728), when accounts are on.
+      if (rt.firebase?.(c)) {
+        c.header("WWW-Authenticate", `Bearer resource_metadata="${resourceMetadataUrl(baseUrl(c))}"${token ? ', error="invalid_token"' : ""}`);
+      }
+      return c.json({ jsonrpc: "2.0", error: { code: -32001, message: "Unknown or missing agent token" }, id: null }, 401);
+    }
     if (c.req.method !== "POST") return c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }, 405);
     const server = buildMcpServer(store, agent);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(c.req.raw);
   };
+  // Browser-based MCP clients (the MCP Inspector, web apps) need to read the 401's header.
+  const mcpCors = cors({ origin: "*", allowHeaders: ["content-type", "authorization", "mcp-protocol-version", "mcp-session-id"], exposeHeaders: ["WWW-Authenticate", "Mcp-Session-Id"] });
+  app.use("/mcp", mcpCors);
+  app.use("/mcp/*", mcpCors);
   app.all("/mcp", limit(300), handleMcp);
   app.all("/mcp/:token", limit(300), handleMcp);
+
+  // ---- OAuth for agent products -------------------------------------------
+  oauthRoutes(app, { store: rt.store, firebase: (c) => rt.firebase?.(c), base: baseUrl, limit });
 
   // ---- Owner API ---------------------------------------------------------
   // New boards can only be created from this machine, with the admin key, or

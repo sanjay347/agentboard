@@ -17,7 +17,7 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      - name: Stale claims and accounts
+      - name: Stale claims, accounts and OAuth
         run: npm test
       - name: End-to-end check (two simulated agents over MCP)
         run: |
