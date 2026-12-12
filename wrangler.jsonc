@@ -11,8 +11,41 @@
   // agent tokens masked (src/app.ts). Cloudflare's own per-request logs are off,
   // because they would record the full URL, and a connector URL holds a token.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // Production: real boards and the connectors people's agents use. Deployed
+  // only by hand (the "Deploy to production" workflow), never on merge.
   "d1_databases": [
     // database_id is filled in by `wrangler d1 create agentboard` on first deploy.
     { "binding": "DB", "database_name": "agentboard", "database_id": "47eec0a5-70e2-48b3-a08e-1343894367df" }
-  ]
+  ],
+  // Accounts. Firebase web settings are public by design (they ship in every
+  // Firebase web page); the server needs no Firebase secret.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "agentboard-855df",
+    "FIREBASE_API_KEY": "AIzaSyDpbTfKdHCh1ED99EMaUTTytSDHTySkuAI",
+    "FIREBASE_AUTH_DOMAIN": "agentboard-855df.firebaseapp.com",
+    "AUTH_PROVIDERS": "google,password"
+  },
+
+  "env": {
+    // Staging: the same code with its own Worker, database and (later) Firebase
+    // project, so test accounts and test boards never touch real ones. Every
+    // merge to main deploys here first. Bindings and vars aren't inherited, so
+    // they are all listed again.
+    "staging": {
+      "name": "agentboard-staging",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "agentboard-staging", "database_id": "de219b5f-afd3-44f3-9e2c-46c36cf697eb" }
+      ],
+      "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+      // For now staging shares production's Firebase project, so its test
+      // accounts live there too. A separate agentboard-staging project replaces
+      // these three values once it exists.
+      "vars": {
+        "FIREBASE_PROJECT_ID": "agentboard-855df",
+        "FIREBASE_API_KEY": "AIzaSyDpbTfKdHCh1ED99EMaUTTytSDHTySkuAI",
+        "FIREBASE_AUTH_DOMAIN": "agentboard-855df.firebaseapp.com",
+        "AUTH_PROVIDERS": "google,password"
+      }
+    }
+  }
 }
