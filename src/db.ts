@@ -102,6 +102,18 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id)`,
   // One-time codes from the sign-in page to the app, bound to the app's PKCE challenge.
   `CREATE TABLE IF NOT EXISTS sign_in_codes (code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), challenge TEXT NOT NULL, expires_at TEXT NOT NULL)`,
+  // OAuth, for agent products that connect with the user's account (src/oauth.ts).
+  // Apps that registered themselves (DCR), and fetched metadata documents (CIMD).
+  `CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL, fetched_at TEXT NOT NULL)`,
+  // An app asking to connect, while the user signs in and decides.
+  `CREATE TABLE IF NOT EXISTS oauth_requests (id_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, state TEXT, expires_at TEXT NOT NULL)`,
+  // The user said yes: a one-time code for the app, bound to its PKCE challenge.
+  `CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, agent_id TEXT, agent_name TEXT, expires_at TEXT NOT NULL)`,
+  // A connected app: it acts on the board as one agent, until removed.
+  `CREATE TABLE IF NOT EXISTS oauth_grants (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), agent_id TEXT NOT NULL, client_id TEXT NOT NULL, user_id TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS oauth_grants_agent ON oauth_grants (agent_id)`,
+  `CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, grant_id TEXT NOT NULL, kind TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens (grant_id)`,
 ];
 // Columns added after the first release, for boards created before them.
 const MIGRATIONS = [
@@ -121,6 +133,20 @@ const LATE_INDEXES = [
 const SIGN_IN_CODE_MINUTES = 5;
 /** A session's last use is recorded at most this often, so polling doesn't write every few seconds. */
 const SESSION_TOUCH_MINUTES = 60;
+
+/** How long a user has to sign in and decide when an app asks to connect. */
+const OAUTH_REQUEST_MINUTES = 15;
+/** How long an app has to trade its code for tokens. */
+const OAUTH_CODE_MINUTES = 5;
+/** Access tokens are short; the app refreshes them without the user. */
+export const ACCESS_TOKEN_SECONDS = 60 * 60;
+/** A connected app that goes this long without refreshing has to be connected again. */
+const REFRESH_TOKEN_DAYS = 90;
+
+export interface OAuthClient { client_id: string; client_name: string; redirect_uris: string[]; kind: "dcr" | "cimd"; fetched_at: string }
+export interface OAuthRequest { client_id: string; redirect_uri: string; challenge: string; state: string | null }
+export interface OAuthCode { client_id: string; redirect_uri: string; challenge: string; user_id: string; workspace_id: string; agent_id: string | null; agent_name: string | null }
+export interface IssuedTokens { access_token: string; refresh_token: string; expires_in: number; agent: Agent }
 
 const TASK_COLS =
   "id, title, details, status, created_by, assigned_to, claimed_by, depends_on, result, note, thread_id, opened_at, claimed_at, created_at, updated_at";
@@ -269,6 +295,7 @@ export class Store {
     if (!agent) return undefined;
     const token = newSecret("agent");
     await this.sql.run("UPDATE agents SET token_hash = ? WHERE workspace_id = ? AND id = ?", hash(token), workspaceId, agentId);
+    await this.revokeGrantsFor(agentId); // a fresh start cuts off apps connected with an account too
     await this.log(workspaceId, "owner", "agent_link_renewed", agent.id, `New connector link for "${agent.name}"; the old one no longer works`);
     return { agent, token };
   }
@@ -283,8 +310,173 @@ export class Store {
 
   async revokeAgent(workspaceId: string, agentId: string): Promise<boolean> {
     const r = await this.sql.run("DELETE FROM agents WHERE workspace_id = ? AND id = ?", workspaceId, agentId);
+    if (r.changes) await this.revokeGrantsFor(agentId);
     if (r.changes) await this.log(workspaceId, "owner", "agent_revoked", agentId, "Agent access revoked");
     return r.changes > 0;
+  }
+
+  // ---- OAuth: agent products connecting with the user's account ------------
+  // Flow and checks are in src/oauth.ts; this is only what is stored. Every
+  // secret is stored hashed, like agent tokens and sessions.
+
+  async oauthClient(clientId: string): Promise<OAuthClient | undefined> {
+    const row = await this.sql.get<Omit<OAuthClient, "redirect_uris"> & { redirect_uris: string }>(
+      "SELECT client_id, client_name, redirect_uris, kind, fetched_at FROM oauth_clients WHERE client_id = ?", clientId,
+    );
+    return row && { ...row, redirect_uris: JSON.parse(row.redirect_uris) };
+  }
+
+  /** An app that registered itself (RFC 7591). Its id is ours to choose. */
+  async registerOAuthClient(name: string, redirectUris: string[]): Promise<OAuthClient> {
+    const client: OAuthClient = { client_id: newSecret("app"), client_name: name, redirect_uris: redirectUris, kind: "dcr", fetched_at: now() };
+    await this.sql.run(
+      "INSERT INTO oauth_clients (client_id, client_name, redirect_uris, kind, created_at, fetched_at) VALUES (?, ?, ?, 'dcr', ?, ?)",
+      client.client_id, name, JSON.stringify(redirectUris), client.fetched_at, client.fetched_at,
+    );
+    return client;
+  }
+
+  /** Caches an app's metadata document (CIMD), whose URL is its id. */
+  async saveOAuthClientDocument(client: Omit<OAuthClient, "kind" | "fetched_at">): Promise<OAuthClient> {
+    const t = now();
+    await this.sql.run(
+      `INSERT INTO oauth_clients (client_id, client_name, redirect_uris, kind, created_at, fetched_at) VALUES (?, ?, ?, 'cimd', ?, ?)
+       ON CONFLICT (client_id) DO UPDATE SET client_name = excluded.client_name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at`,
+      client.client_id, client.client_name, JSON.stringify(client.redirect_uris), t, t,
+    );
+    return { ...client, kind: "cimd", fetched_at: t };
+  }
+
+  /** Holds an app's request while the user signs in. The returned id goes in the sign-in page's address. */
+  async createOAuthRequest(r: OAuthRequest): Promise<string> {
+    const id = newSecret("req");
+    const expires = new Date(Date.now() + OAUTH_REQUEST_MINUTES * 60_000).toISOString();
+    await this.sql.run("DELETE FROM oauth_requests WHERE expires_at < ?", now());
+    await this.sql.run(
+      "INSERT INTO oauth_requests (id_hash, client_id, redirect_uri, challenge, state, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+      hash(id), r.client_id, r.redirect_uri, r.challenge, r.state, expires,
+    );
+    return id;
+  }
+
+  /** Reads a request without using it up, so the page can show who is asking. */
+  async oauthRequest(id: string): Promise<OAuthRequest | undefined> {
+    const row = await this.sql.get<OAuthRequest & { expires_at: string }>(
+      "SELECT client_id, redirect_uri, challenge, state, expires_at FROM oauth_requests WHERE id_hash = ?", hash(id),
+    );
+    if (!row || row.expires_at < now()) return undefined;
+    const { expires_at: _, ...request } = row;
+    return request;
+  }
+
+  /** Answers a request, yes or no: either way it can't be answered again. */
+  async takeOAuthRequest(id: string): Promise<OAuthRequest | undefined> {
+    const request = await this.oauthRequest(id);
+    const r = await this.sql.run("DELETE FROM oauth_requests WHERE id_hash = ?", hash(id));
+    return r.changes ? request : undefined;
+  }
+
+  async createOAuthCode(c: OAuthCode): Promise<string> {
+    const code = newSecret("code");
+    const expires = new Date(Date.now() + OAUTH_CODE_MINUTES * 60_000).toISOString();
+    await this.sql.run("DELETE FROM oauth_codes WHERE expires_at < ?", now());
+    await this.sql.run(
+      "INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, challenge, user_id, workspace_id, agent_id, agent_name, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      hash(code), c.client_id, c.redirect_uri, c.challenge, c.user_id, c.workspace_id, c.agent_id, c.agent_name, expires,
+    );
+    return code;
+  }
+
+  /** Spends a code: whatever the outcome, it can't be tried again. */
+  async takeOAuthCode(code: string): Promise<OAuthCode | undefined> {
+    const row = await this.sql.get<OAuthCode & { expires_at: string }>(
+      "SELECT client_id, redirect_uri, challenge, user_id, workspace_id, agent_id, agent_name, expires_at FROM oauth_codes WHERE code_hash = ?", hash(code),
+    );
+    if (!row) return undefined;
+    const r = await this.sql.run("DELETE FROM oauth_codes WHERE code_hash = ?", hash(code));
+    if (!r.changes || row.expires_at < now()) return undefined;
+    const { expires_at: _, ...c } = row;
+    return c;
+  }
+
+  /**
+   * Connects an app: as the agent the user picked, or as a new one with the
+   * name they chose (the next free one if it was taken meanwhile).
+   */
+  async createGrant(c: OAuthCode): Promise<IssuedTokens | undefined> {
+    let agent: Agent | undefined;
+    if (c.agent_id) {
+      agent = await this.sql.get<Agent>("SELECT id, workspace_id, name FROM agents WHERE workspace_id = ? AND id = ?", c.workspace_id, c.agent_id);
+    } else if (c.agent_name) {
+      for (let n = 1; !agent && n <= 20; n++) {
+        const name = n === 1 ? c.agent_name : `${c.agent_name.slice(0, 28)}-${n}`;
+        // Its link token is thrown away: this agent signs in through the app.
+        agent = await this.createAgent(c.workspace_id, name).then((made) => made.agent, () => undefined);
+      }
+    }
+    if (!agent) return undefined;
+    const id = newId("grant");
+    const t = now();
+    await this.sql.run(
+      "INSERT INTO oauth_grants (id, workspace_id, agent_id, client_id, user_id, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, c.workspace_id, agent.id, c.client_id, c.user_id, t, t,
+    );
+    return { ...(await this.issueTokens(id)), agent };
+  }
+
+  private async issueTokens(grantId: string): Promise<Omit<IssuedTokens, "agent">> {
+    const access = newSecret("oat");
+    const refresh = newSecret("ort");
+    const t = Date.now();
+    await this.sql.run("DELETE FROM oauth_tokens WHERE expires_at < ?", now());
+    await this.sql.run(
+      "INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES (?, ?, 'access', ?), (?, ?, 'refresh', ?)",
+      hash(access), grantId, new Date(t + ACCESS_TOKEN_SECONDS * 1000).toISOString(),
+      hash(refresh), grantId, new Date(t + REFRESH_TOKEN_DAYS * 86_400_000).toISOString(),
+    );
+    return { access_token: access, refresh_token: refresh, expires_in: ACCESS_TOKEN_SECONDS };
+  }
+
+  /**
+   * Swaps a refresh token for a new pair; the old one stops working. A refresh
+   * token used twice means a copy is in someone else's hands, so the app is
+   * disconnected entirely (OAuth 2.1, refresh token rotation).
+   */
+  async refreshGrant(refreshToken: string, clientId: string | undefined): Promise<IssuedTokens | undefined> {
+    const row = await this.sql.get<{ grant_id: string; expires_at: string; used_at: string | null; client_id: string; agent_id: string }>(
+      `SELECT t.grant_id, t.expires_at, t.used_at, g.client_id, g.agent_id FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+       WHERE t.token_hash = ? AND t.kind = 'refresh'`,
+      hash(refreshToken),
+    );
+    if (!row || (clientId && clientId !== row.client_id)) return undefined;
+    const spent = await this.sql.run("UPDATE oauth_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL", now(), hash(refreshToken));
+    if (!spent.changes) {
+      await this.revokeGrant(row.grant_id);
+      return undefined;
+    }
+    if (row.expires_at < now()) return undefined;
+    const agent = await this.sql.get<Agent>("SELECT id, workspace_id, name FROM agents WHERE id = ?", row.agent_id);
+    if (!agent) return undefined;
+    await this.sql.run("UPDATE oauth_grants SET last_used_at = ? WHERE id = ?", now(), row.grant_id);
+    return { ...(await this.issueTokens(row.grant_id)), agent };
+  }
+
+  agentByAccessToken(token: string): Promise<Agent | undefined> {
+    return this.sql.get<Agent>(
+      `SELECT a.id, a.workspace_id, a.name FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN agents a ON a.id = g.agent_id
+       WHERE t.token_hash = ? AND t.kind = 'access' AND t.expires_at > ?`,
+      hash(token), now(),
+    );
+  }
+
+  private async revokeGrant(grantId: string): Promise<void> {
+    await this.sql.run("DELETE FROM oauth_tokens WHERE grant_id = ?", grantId);
+    await this.sql.run("DELETE FROM oauth_grants WHERE id = ?", grantId);
+  }
+
+  private async revokeGrantsFor(agentId: string): Promise<void> {
+    await this.sql.run("DELETE FROM oauth_tokens WHERE grant_id IN (SELECT id FROM oauth_grants WHERE agent_id = ?)", agentId);
+    await this.sql.run("DELETE FROM oauth_grants WHERE agent_id = ?", agentId);
   }
 
   private async requireAgent(ws: string, name: string): Promise<void> {

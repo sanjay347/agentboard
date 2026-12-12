@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node scripts/test-stale-claims.ts && node scripts/test-accounts.ts",
+    "test": "node scripts/test-stale-claims.ts && node scripts/test-accounts.ts && node scripts/test-oauth.ts",
     "start": "node src/node.ts",
     "demo": "node scripts/demo.ts",
     "typecheck": "tsc --noEmit",

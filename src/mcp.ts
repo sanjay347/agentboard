@@ -6,6 +6,11 @@ import { z } from "zod";
 import { headline, STALE_CLAIM_MINUTES } from "./db.ts";
 import type { Agent, Message, Store } from "./db.ts";
 
+// Tool hints for agent products and directory listings. Nothing here deletes,
+// and every tool stays inside this board (no open world).
+const READS = { readOnlyHint: true, openWorldHint: false } as const;
+const WRITES = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+
 const STATUS = z.enum(["open", "in_progress", "blocked", "done"]);
 
 // Who wrote something decides how an agent may use it. The user's own words,
@@ -62,7 +67,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
 
   server.registerTool(
     "whoami",
-    { title: "Who am I", description: "Shows your agent name on this board and the other agents connected to it.", inputSchema: {} },
+    { title: "Who am I", annotations: READS, description: "Shows your agent name on this board and the other agents connected to it.", inputSchema: {} },
     guard("whoami", async () => ({ you: me, agents: (await store.listAgents(ws)).map((a) => a.name) })),
   );
 
@@ -72,7 +77,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "check_inbox",
     {
-      title: "Check for work",
+      title: "Check for work", annotations: READS,
       description: "The cheapest way to see if anything is waiting for you. One line back. If it lists tasks, claim one and read it with get_task.",
       inputSchema: {},
     },
@@ -94,7 +99,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "post_task",
     {
-      title: "Post a task",
+      title: "Post a task", annotations: WRITES,
       description:
         "Add a task to the shared board, for yourself or for another agent. Use depends_on to chain work: " +
         "the agent that picks this task up will be shown the result of the task it depends on.",
@@ -111,7 +116,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "list_tasks",
     {
-      title: "List tasks",
+      title: "List tasks", annotations: READS,
       description: "List tasks on the board, newest activity first. With mine=true, only tasks assigned to you or open to anyone.",
       inputSchema: {
         status: STATUS.optional(),
@@ -127,7 +132,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "get_task",
     {
-      title: "Get a task",
+      title: "Get a task", annotations: READS,
       description: "Full details of one task: its result, the result of the task it depends on, and the conversation it belongs to.",
       inputSchema: { id: z.string() },
     },
@@ -148,7 +153,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "get_thread",
     {
-      title: "Get a conversation",
+      title: "Get a conversation", annotations: READS,
       description: "The whole conversation a task belongs to, oldest first, with every task in it. Use thread_id from get_task or list_tasks.",
       inputSchema: { id: z.string() },
     },
@@ -162,7 +167,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "claim_task",
     {
-      title: "Claim a task",
+      title: "Claim a task", annotations: WRITES,
       description: `Mark an open task as yours and in progress. Fails if another agent already claimed it. Claim before you start work. If ${STALE_CLAIM_MINUTES} minutes pass with no update_task or complete_task, the task goes back to open, so post a progress note on long work.`,
       inputSchema: { id: z.string() },
     },
@@ -172,7 +177,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "update_task",
     {
-      title: "Update a task",
+      title: "Update a task", annotations: WRITES,
       description: "Post a progress note or change status (for example to blocked, with the reason in note).",
       inputSchema: { id: z.string(), status: STATUS.optional(), note: z.string().max(2000).optional() },
     },
@@ -182,7 +187,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "complete_task",
     {
-      title: "Complete a task",
+      title: "Complete a task", annotations: WRITES,
       description: "Mark a task done and attach its result. Write the result so another agent can use it without asking you anything.",
       inputSchema: { id: z.string(), result: z.string().min(1).max(50000) },
     },
@@ -192,7 +197,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "remember",
     {
-      title: "Save a shared memory",
+      title: "Save a shared memory", annotations: WRITES,
       description:
         "Save a durable fact that every agent on this board should know (a preference, a decision, a reference). " +
         "Not for task progress: use update_task for that. Never store passwords, card numbers or other secrets.",
@@ -204,7 +209,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "recall",
     {
-      title: "Search shared memory",
+      title: "Search shared memory", annotations: READS,
       description: "Search the memories saved by any agent on this board. An empty query returns the most recent ones.",
       inputSchema: { query: z.string().max(200).optional(), limit: z.number().int().min(1).max(50).optional() },
     },
@@ -214,7 +219,7 @@ export function buildMcpServer(store: Store, agent: Agent): McpServer {
   server.registerTool(
     "recent_activity",
     {
-      title: "Recent activity",
+      title: "Recent activity", annotations: READS,
       description: "What the user and the other agents have done on the board lately, newest first.",
       inputSchema: { limit: z.number().int().min(1).max(200).optional() },
     },
